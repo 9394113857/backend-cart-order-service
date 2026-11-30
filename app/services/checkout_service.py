@@ -16,96 +16,123 @@ class CheckoutService:
 
     @staticmethod
     def checkout(user_id, data):
-        try:
-            cart_items = CartItem.query.filter_by(user_id=user_id).all()
+        contact = str(data.get("contact") or "").strip()
+        address = str(data.get("address") or "").strip()
+        if not contact or not address:
+            return jsonify({"error": "contact and address are required"}), 400
+        if len(contact) > 20 or len(address) > 500:
+            return jsonify({"error": "contact or address is too long"}), 400
 
+        try:
+            cart_items = CartItem.query.filter_by(user_id=user_id).order_by(CartItem.id).all()
             if not cart_items:
                 return jsonify({"error": "Cart is empty"}), 400
 
+            cart_signature = sorted(
+                (c.product_id, c.variant_id, c.quantity, c.price) for c in cart_items
+            )
+
+            # A processing order is a durable retry record. If the previous request
+            # timed out after Product Service committed stock, reuse its order ID
+            # and therefore the same Product Service idempotency key.
+            order = Order.query.filter_by(
+                user_id=user_id, status="processing", contact=contact, address=address
+            ).order_by(Order.created_at.desc()).with_for_update().first()
+
+            if order:
+                existing_items = OrderItem.query.filter_by(order_id=order.id).all()
+                existing_signature = sorted(
+                    (i.product_id, i.variant_id, i.quantity, i.price) for i in existing_items
+                )
+                if existing_signature != cart_signature:
+                    order = None
+
+            if not order:
+                order = Order(
+                    user_id=user_id,
+                    total_price=sum(c.price * c.quantity for c in cart_items),
+                    contact=contact,
+                    address=address,
+                    status="processing",
+                    stock_restored=False
+                )
+                db.session.add(order)
+                db.session.flush()
+
+                for item in cart_items:
+                    db.session.add(OrderItem(
+                        order_id=order.id,
+                        product_id=item.product_id,
+                        variant_id=item.variant_id,
+                        quantity=item.quantity,
+                        price=item.price
+                    ))
+                db.session.commit()
+
             payload = {
+                "operation_id": f"order:{order.id}:checkout",
                 "items": [
                     {
-                        "product_id": c.product_id,
-                        "variant_id": c.variant_id,
-                        "quantity": c.quantity
+                        "product_id": item.product_id,
+                        "variant_id": item.variant_id,
+                        "quantity": item.quantity
                     }
-                    for c in cart_items
+                    for item in OrderItem.query.filter_by(order_id=order.id).all()
                 ]
             }
 
-            resp = requests.post(
-                f"{current_app.config['PRODUCT_BASE_URL']}/api/v1/products/decrease-stock",
-                json=payload,
-                headers={
-                    "Authorization": request.headers.get("Authorization")
-                },
-                timeout=5
-            )
-
-            if resp.status_code != 200:
-                return jsonify({"error": "Insufficient stock"}), 400
-
-            order = Order(
-                user_id=user_id,
-                total_price=sum(c.price * c.quantity for c in cart_items),
-                contact=data.get("contact"),
-                address=data.get("address")
-            )
-
-            db.session.add(order)
-            db.session.flush()
-
-            for c in cart_items:
-                db.session.add(
-                    OrderItem(
-                        order_id=order.id,
-                        product_id=c.product_id,
-                        variant_id=c.variant_id,
-                        quantity=c.quantity,
-                        price=c.price
-                    )
+            try:
+                response = requests.post(
+                    f"{current_app.config['PRODUCT_BASE_URL']}/api/v1/products/decrease-stock",
+                    json=payload,
+                    headers={"Authorization": request.headers.get("Authorization")},
+                    timeout=8
                 )
+            except requests.RequestException:
+                # Keep the durable processing order so the same request can be
+                # retried with the same idempotency key.
+                db.session.rollback()
+                return jsonify({
+                    "error": "Checkout is still processing. Retry the same checkout confirmation safely.",
+                    "order_id": order.id,
+                    "status": "processing"
+                }), 503
 
-                db.session.delete(c)
+            if response.status_code != 200:
+                if response.status_code in (400, 401, 403, 404):
+                    order.status = "failed"
+                    db.session.commit()
+                    return jsonify({
+                        "error": response.json().get("error", "Stock validation failed"),
+                        "order_id": order.id,
+                        "status": "failed"
+                    }), 400
+                db.session.rollback()
+                return jsonify({
+                    "error": "Stock update could not be confirmed. Retry checkout safely.",
+                    "order_id": order.id,
+                    "status": "processing"
+                }), 503
 
+            # Stock mutation is idempotent at Product Service. If this commit
+            # fails, a retry reuses the processing order and same operation key.
+            order.status = "placed"
+            for item in cart_items:
+                db.session.delete(item)
             db.session.commit()
 
-            # Create order event
-            OrderEventService.create_event(
-                order.id,
-                "ORDER_PLACED"
-            )
-
-            # Create invoice history record
-            InvoiceHistoryService.create_record(
-                order.id,
-                "CREATED"
-            )
-
-            # Create analytics record
-            OrderAnalyticsService.create_record(
-                order.id,
-                order.total_price,
-                order.status
-            )
-
-            # Generate invoice, analytics and audit files asynchronously
-            PostOrderService.process_order_files(
-                order.id,
-                order.total_price,
-                order.status
-            )
+            OrderEventService.create_event(order.id, "ORDER_PLACED")
+            InvoiceHistoryService.create_record(order.id, "CREATED")
+            OrderAnalyticsService.create_record(order.id, order.total_price, order.status)
+            PostOrderService.process_order_files(order.id, order.total_price, order.status)
 
             return jsonify({
                 "order_id": order.id,
-                "status": "placed"
+                "status": "placed",
+                "total_price": order.total_price
             }), 201
 
-        except Exception as e:
-            current_app.logger.error(
-                f"Checkout error: {str(e)}"
-            )
-
-            return jsonify({
-                "error": str(e)
-            }), 500
+        except Exception as exc:
+            db.session.rollback()
+            current_app.logger.exception("Checkout error")
+            return jsonify({"error": "Checkout could not be completed"}), 500
