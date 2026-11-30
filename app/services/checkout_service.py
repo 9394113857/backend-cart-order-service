@@ -24,7 +24,7 @@ class CheckoutService:
             return jsonify({"error": "contact or address is too long"}), 400
 
         try:
-            cart_items = CartItem.query.filter_by(user_id=user_id).order_by(CartItem.id).all()
+            cart_items = CartItem.query.filter_by(user_id=user_id).order_by(CartItem.id).with_for_update().all()
             if not cart_items:
                 return jsonify({"error": "Cart is empty"}), 400
 
@@ -103,7 +103,7 @@ class CheckoutService:
                     order.status = "failed"
                     db.session.commit()
                     return jsonify({
-                        "error": response.json().get("error", "Stock validation failed"),
+                        "error": (response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}).get("error", "Stock validation failed"),
                         "order_id": order.id,
                         "status": "failed"
                     }), 400
