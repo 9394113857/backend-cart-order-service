@@ -146,21 +146,43 @@ class OrderService:
     @staticmethod
     def cancel_order(user_id, order_id):
 
+        # Lock the order row so concurrent cancellation requests serialize.
         order = Order.query.filter_by(
             id=order_id,
             user_id=user_id
-        ).first_or_404()
+        ).with_for_update().first_or_404()
+
+        if order.status == "cancelled":
+            return jsonify({
+                "message": "Order is already cancelled",
+                "order_id": order.id,
+                "status": order.status,
+                "stock_restored": bool(order.stock_restored)
+            }), 200
 
         if order.status != "placed":
             return jsonify({
-                "error": "Order cannot be cancelled"
+                "error": "Order cannot be cancelled",
+                "status": order.status
             }), 400
 
-        items = OrderItem.query.filter_by(
-            order_id=order.id
-        ).all()
+        if order.stock_restored:
+            # Defensive repair for a previously interrupted status update.
+            order.status = "cancelled"
+            db.session.commit()
+            return jsonify({
+                "message": "Order cancelled",
+                "order_id": order.id,
+                "status": order.status,
+                "stock_restored": True
+            }), 200
+
+        items = OrderItem.query.filter_by(order_id=order.id).all()
+        if not items:
+            return jsonify({"error": "Order has no items to restore"}), 400
 
         payload = {
+            "operation_id": f"order:{order.id}:restore",
             "items": [
                 {
                     "product_id": item.product_id,
@@ -171,47 +193,50 @@ class OrderService:
             ]
         }
 
-        response = requests.post(
-            f"{PRODUCT_BASE_URL}/api/v1/products/restore-stock",
-            json=payload,
-            headers={
-                "Authorization": request.headers.get(
-                    "Authorization"
-                )
-            },
-            timeout=5
-        )
+        try:
+            response = requests.post(
+                f"{PRODUCT_BASE_URL}/api/v1/products/restore-stock",
+                json=payload,
+                headers={
+                    "Authorization": request.headers.get("Authorization")
+                },
+                timeout=8
+            )
+        except requests.RequestException:
+            db.session.rollback()
+            return jsonify({
+                "error": "Stock restoration could not be confirmed. Please retry cancellation."
+            }), 503
 
         if response.status_code != 200:
+            db.session.rollback()
             return jsonify({
-                "error": "Stock restore failed"
-            }), 500
+                "error": "Stock restore failed",
+                "product_service_status": response.status_code
+            }), 502
 
+        # Product Service stores operation_id durably. If this DB commit fails,
+        # a retry replays the same operation_id and cannot increment stock twice.
+        order.stock_restored = True
         order.status = "cancelled"
 
-        db.session.commit()
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            return jsonify({
+                "error": "Stock was restored; order status update is pending. Retry cancellation safely."
+            }), 503
 
-        # Order Event
-        OrderEventService.create_event(
-            order.id,
-            "ORDER_CANCELLED"
-        )
-
-        # Invoice History
-        InvoiceHistoryService.create_record(
-            order.id,
-            "CANCELLED"
-        )
-
-        # Analytics
-        OrderAnalyticsService.create_record(
-            order.id,
-            order.total_price,
-            order.status
-        )
+        OrderEventService.create_event(order.id, "ORDER_CANCELLED")
+        InvoiceHistoryService.create_record(order.id, "CANCELLED")
+        OrderAnalyticsService.create_record(order.id, order.total_price, order.status)
 
         return jsonify({
-            "message": "Order cancelled"
+            "message": "Order cancelled",
+            "order_id": order.id,
+            "status": order.status,
+            "stock_restored": True
         }), 200
 
     # ========================================================
