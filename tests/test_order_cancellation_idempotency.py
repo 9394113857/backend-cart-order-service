@@ -30,9 +30,10 @@ def _order(app):
 def test_cancel_order_uses_stable_restore_operation_and_is_repeat_safe(client, app, monkeypatch):
     order_id = _order(app)
     calls = []
+    app.config["PRODUCT_BASE_URL"] = "https://product-service.test"
 
     def fake_post(url, json, headers, timeout):
-        calls.append(json)
+        calls.append((url, json))
         return SimpleNamespace(status_code=200)
 
     monkeypatch.setattr("app.services.order_service.requests.post", fake_post)
@@ -45,7 +46,8 @@ def test_cancel_order_uses_stable_restore_operation_and_is_repeat_safe(client, a
     assert first.get_json()["stock_restored"] is True
     assert second.status_code == 200
     assert len(calls) == 1
-    assert calls[0]["operation_id"] == f"order:{order_id}:restore"
+    assert calls[0][0] == "https://product-service.test/api/v1/products/restore-stock"
+    assert calls[0][1]["operation_id"] == f"order:{order_id}:restore"
 
     with app.app_context():
         order = db.session.get(Order, order_id)
