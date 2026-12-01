@@ -18,54 +18,64 @@ class CheckoutService:
     def checkout(user_id, data):
         contact = str(data.get("contact") or "").strip()
         address = str(data.get("address") or "").strip()
-        if not contact or not address:
-            return jsonify({"error": "contact and address are required"}), 400
-        if len(contact) > 20 or len(address) > 500:
-            return jsonify({"error": "contact or address is too long"}), 400
+        checkout_request_id = str(data.get("checkout_request_id") or "").strip()
+        if not contact or not address or not checkout_request_id:
+            return jsonify({
+                "error": "contact, address and checkout_request_id are required"
+            }), 400
+        if len(contact) > 20 or len(address) > 500 or len(checkout_request_id) != 36:
+            return jsonify({"error": "contact, address or checkout_request_id is invalid"}), 400
 
         try:
-            cart_items = CartItem.query.filter_by(user_id=user_id).order_by(CartItem.id).with_for_update().all()
+            # The client-generated reference uniquely identifies one explicit
+            # confirmation attempt. It is the only key used to resolve retries.
+            existing_order = Order.query.filter_by(
+                user_id=user_id, checkout_request_id=checkout_request_id
+            ).with_for_update().first()
 
-            # A successful checkout may have committed and emptied the cart
-            # even when its HTTP response was lost. On an empty-cart retry,
-            # return the latest matching placed order instead of reporting
-            # "Cart is empty". If the customer has added new items, continue
-            # with a new checkout as usual.
-            if not cart_items:
-                completed_order = Order.query.filter_by(
-                    user_id=user_id, status="placed", contact=contact, address=address
-                ).order_by(Order.created_at.desc()).first()
-                if completed_order:
+            if existing_order:
+                if existing_order.contact != contact or existing_order.address != address:
+                    return jsonify({"error": "checkout_request_id was already used with different details"}), 409
+                if existing_order.status == "placed":
                     return jsonify({
-                        "order_id": completed_order.id,
+                        "order_id": existing_order.id,
                         "status": "placed",
-                        "total_price": completed_order.total_price,
+                        "total_price": existing_order.total_price,
                         "message": "This checkout was already completed."
                     }), 200
-                return jsonify({"error": "Cart is empty"}), 400
+                if existing_order.status != "processing":
+                    return jsonify({
+                        "error": "This checkout request cannot be retried",
+                        "order_id": existing_order.id,
+                        "status": existing_order.status
+                    }), 409
 
-            cart_signature = sorted(
-                (c.product_id, c.variant_id, c.quantity, c.price) for c in cart_items
-            )
+            cart_items = CartItem.query.filter_by(user_id=user_id).order_by(
+                CartItem.id
+            ).with_for_update().all()
 
-            # A processing order is a durable retry record. If the previous request
-            # timed out after Product Service committed stock, reuse its order ID
-            # and therefore the same Product Service idempotency key.
-            order = Order.query.filter_by(
-                user_id=user_id, status="processing", contact=contact, address=address
-            ).order_by(Order.created_at.desc()).with_for_update().first()
-
-            if order:
+            if existing_order:
+                order = existing_order
                 existing_items = OrderItem.query.filter_by(order_id=order.id).all()
                 existing_signature = sorted(
                     (i.product_id, i.variant_id, i.quantity, i.price) for i in existing_items
                 )
-                if existing_signature != cart_signature:
-                    order = None
+                current_signature = sorted(
+                    (c.product_id, c.variant_id, c.quantity, c.price) for c in cart_items
+                )
+                if cart_items and current_signature != existing_signature:
+                    return jsonify({
+                        "error": "Cart changed after this checkout was started. Review the cart and start a new checkout."
+                    }), 409
+                if not existing_items:
+                    return jsonify({"error": "Stored checkout items are missing"}), 409
+            else:
+                if not cart_items:
+                    return jsonify({"error": "Cart is empty"}), 400
 
-            if not order:
                 order = Order(
                     user_id=user_id,
+                    checkout_request_id=checkout_request_id,
                     total_price=sum(c.price * c.quantity for c in cart_items),
                     contact=contact,
                     address=address,
@@ -85,6 +95,7 @@ class CheckoutService:
                     ))
                 db.session.commit()
 
+            order_items = OrderItem.query.filter_by(order_id=order.id).all()
             payload = {
                 "operation_id": f"order:{order.id}:checkout",
                 "items": [
@@ -93,7 +104,7 @@ class CheckoutService:
                         "variant_id": item.variant_id,
                         "quantity": item.quantity
                     }
-                    for item in OrderItem.query.filter_by(order_id=order.id).all()
+                    for item in order_items
                 ]
             }
 
@@ -105,8 +116,6 @@ class CheckoutService:
                     timeout=8
                 )
             except requests.RequestException:
-                # Keep the durable processing order so the same request can be
-                # retried with the same idempotency key.
                 db.session.rollback()
                 return jsonify({
                     "error": "Checkout is still processing. Retry the same checkout confirmation safely.",
@@ -130,8 +139,6 @@ class CheckoutService:
                     "status": "processing"
                 }), 503
 
-            # Stock mutation is idempotent at Product Service. If this commit
-            # fails, a retry reuses the processing order and same operation key.
             order.status = "placed"
             for item in cart_items:
                 db.session.delete(item)
@@ -148,7 +155,7 @@ class CheckoutService:
                 "total_price": order.total_price
             }), 201
 
-        except Exception as exc:
+        except Exception:
             db.session.rollback()
             current_app.logger.exception("Checkout error")
             return jsonify({"error": "Checkout could not be completed"}), 500
