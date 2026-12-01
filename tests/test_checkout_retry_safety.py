@@ -56,3 +56,41 @@ def test_checkout_reuses_processing_order_after_ambiguous_timeout(
         assert len(orders) == 1
         assert orders[0].status == "placed"
         assert CartItem.query.filter_by(user_id=123).count() == 0
+
+def test_checkout_retry_returns_existing_placed_order_after_cart_was_cleared(
+    client, app, monkeypatch
+):
+    _cart_item(app)
+    calls = []
+
+    def fake_post(url, json, headers, timeout):
+        calls.append(json)
+        return type("Response", (), {"status_code": 200})()
+
+    monkeypatch.setattr("app.services.checkout_service.requests.post", fake_post)
+    monkeypatch.setattr("app.services.checkout_service.OrderEventService.create_event", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.InvoiceHistoryService.create_record", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.OrderAnalyticsService.create_record", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.PostOrderService.process_order_files", lambda *a: None)
+
+    payload = {"contact": "9999999999", "address": "Test delivery address"}
+    headers = _headers(app)
+
+    first = client.post("/api/checkout/", json=payload, headers=headers)
+    assert first.status_code == 201
+    original_order_id = first.get_json()["order_id"]
+
+    # Simulate the client retrying because it never received the first response.
+    # The successful first request has already removed the cart rows.
+    second = client.post("/api/checkout/", json=payload, headers=headers)
+
+    assert second.status_code == 200
+    assert second.get_json()["order_id"] == original_order_id
+    assert second.get_json()["status"] == "placed"
+    assert len(calls) == 1
+
+    with app.app_context():
+        orders = Order.query.filter_by(user_id=123).all()
+        assert len(orders) == 1
+        assert orders[0].status == "placed"
+        assert CartItem.query.filter_by(user_id=123).count() == 0
