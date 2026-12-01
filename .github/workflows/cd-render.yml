@@ -1,373 +1,239 @@
 # =====================================================
-# 🚀 CD - Cart Order Service Render (FINAL PRODUCTION)
+# 🚀 CD - Cart Order Service Render
+# =====================================================
+#
+# Release-only deployment flow:
+#   1. A v* tag starts the Cart/Order CI workflow.
+#   2. CI tests and Docker Release must both succeed.
+#   3. The tag must point to the exact current main commit.
+#   4. Only then does this workflow trigger Render.
+#
+# Branch pushes and pull requests never deploy.
+# No scheduled deployment of an unverified :latest image.
+#
 # =====================================================
 
 name: 🚀 CD - Cart Order Service Render
 
-run-name: 🚀 Deploy ${{ github.event_name }} | ${{ github.ref_name }} | ${{ github.actor }}
-
+run-name: 🚀 Deploy Cart Order Service | ${{ github.event.workflow_run.head_branch }} | ${{ github.actor }}
 
 on:
+  workflow_run:
+    workflows:
+      - "🚀 CI - Backend Cart Order Service Render"
+    types:
+      - completed
 
-  workflow_dispatch:
-
-
-  schedule:
-
-    # 2:00 AM IST
-    - cron: "30 20 * * *"
-
-
+permissions:
+  actions: read
+  contents: read
 
 jobs:
-
-
   deploy:
-
-
     name: 🚀 Deploy Cart Order Service
-
-
     runs-on: ubuntu-latest
 
-
+    # Ignore failed CI runs and non-version refs.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
 
     steps:
-
-
-
-      # =====================================================
-      # 📦 CHECKOUT
-      # =====================================================
-
-      - name: Checkout
-
+      # -----------------------------------------------------
+      # 1. Checkout current main so the release can be compared
+      #    with the exact production source.
+      # -----------------------------------------------------
+      - name: 📦 Checkout Main
         uses: actions/checkout@v4
-
         with:
-
+          ref: main
           fetch-depth: 0
-
           fetch-tags: true
 
-
-
-
-      # =====================================================
-      # 🏷️ VERSION METADATA
-      # =====================================================
-
-      - name: Detect Deployment Metadata
-
+      # -----------------------------------------------------
+      # 2. Verify both required jobs in the triggering CI run.
+      #    A successful overall workflow is not enough if a
+      #    required job was skipped or missing.
+      # -----------------------------------------------------
+      - name: 🔒 Verify CI Tests and Docker Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
+          set -euo pipefail
 
+          JOBS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${CI_RUN_ID}/jobs?per_page=100")
 
-          TAGS=($(git tag --sort=-v:refname))
+          TEST_RESULT=$(jq -r '[.jobs[] | select(.name == "🧪 Test Cart Service")][0].conclusion // "missing"' <<< "$JOBS_JSON")
+          DOCKER_RESULT=$(jq -r '[.jobs[] | select(.name == "🐳 Docker Release")][0].conclusion // "missing"' <<< "$JOBS_JSON")
 
+          echo "Cart Service tests: $TEST_RESULT"
+          echo "Docker release: $DOCKER_RESULT"
 
-          if [ ${#TAGS[@]} -eq 0 ]
-
-          then
-
-            VERSION="latest"
-
-          else
-
-            VERSION=${TAGS[0]}
-
+          if [ "$TEST_RESULT" != "success" ]; then
+            echo "Required Cart Service test job did not succeed."
+            exit 1
           fi
 
+          if [ "$DOCKER_RESULT" != "success" ]; then
+            echo "Required Docker Release job did not succeed."
+            exit 1
+          fi
 
+          echo "Both CI validation and Docker image publishing succeeded."
 
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-
-
-          echo "COMMIT=${GITHUB_SHA}" >> $GITHUB_ENV
-
-
-          echo "BRANCH=main" >> $GITHUB_ENV
-
-
-
-          echo "DEPLOY_TIME_UTC=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_ENV
-
-
-          echo "DEPLOY_TIME_IST=$(TZ='Asia/Kolkata' date +'%Y-%m-%d %H:%M:%S IST')" >> $GITHUB_ENV
-
-
-
-          echo "SERVICE_URL=https://backend-cart-order-service-q6qh.onrender.com" >> $GITHUB_ENV
-
-
-
-          echo "🚀 Version: $VERSION"
-
-
-
-
-      # =====================================================
-      # 🚀 RENDER DEPLOY
-      # =====================================================
-
-      - name: Trigger Render Deploy
-
+      # -----------------------------------------------------
+      # 3. Verify the tag points to the exact current main HEAD.
+      #    This prevents deploying a stale or unrelated tag.
+      # -----------------------------------------------------
+      - name: 🏷️ Verify Release Tag and Main Commit
+        env:
+          RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+          RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
         run: |
+          set -euo pipefail
 
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9] ]]; then
+            echo "Invalid release tag: $RELEASE_TAG"
+            exit 1
+          fi
 
-          echo "🚀 Triggering Render Deployment..."
+          git fetch --force origin main
+          git fetch --force --tags
 
+          if ! git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null 2>&1; then
+            echo "Release tag does not exist locally: $RELEASE_TAG"
+            exit 1
+          fi
 
-          curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+          TAG_SHA=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+          MAIN_SHA=$(git rev-parse refs/remotes/origin/main)
 
+          echo "Release tag: $RELEASE_TAG"
+          echo "Tag commit:  $TAG_SHA"
+          echo "CI commit:   $RELEASE_SHA"
+          echo "Main commit: $MAIN_SHA"
 
+          if [ "$TAG_SHA" != "$RELEASE_SHA" ]; then
+            echo "Release tag does not match the successful CI commit."
+            exit 1
+          fi
 
+          if [ "$TAG_SHA" != "$MAIN_SHA" ]; then
+            echo "Release tag is not the current main HEAD. Deployment blocked."
+            exit 1
+          fi
 
-      # =====================================================
-      # ⏳ WAIT
-      # =====================================================
+          {
+            echo "VERSION=$RELEASE_TAG"
+            echo "COMMIT=$TAG_SHA"
+            echo "BRANCH=main"
+            echo "DEPLOY_TIME_UTC=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "DEPLOY_TIME_IST=$(TZ='Asia/Kolkata' date +'%Y-%m-%d %H:%M:%S IST')"
+            echo "SERVICE_URL=https://backend-cart-order-service-q6qh.onrender.com"
+          } >> "$GITHUB_ENV"
 
-      - name: Wait For Startup
+          echo "Release identity verified. Render deployment is permitted."
 
+      # -----------------------------------------------------
+      # 4. Trigger the Render image-backed service.
+      #    The successful Docker job has already published
+      #    both the immutable version and :latest image.
+      # -----------------------------------------------------
+      - name: 🚀 Trigger Render Deploy
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
         run: |
+          set -euo pipefail
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "RENDER_DEPLOY_HOOK is not configured."
+            exit 1
+          fi
+          curl --fail --show-error --silent --retry 3 --retry-delay 5 \
+            -X POST "$RENDER_DEPLOY_HOOK"
+          echo "Render deployment request accepted."
 
+      # -----------------------------------------------------
+      # 5. Wait for service startup.
+      # -----------------------------------------------------
+      - name: ⏳ Wait For Startup
+        run: sleep 30
 
-          echo "Waiting for application startup..."
-
-
-          sleep 30
-
-
-
-
-      # =====================================================
-      # ❤️ HEALTH CHECK
-      # =====================================================
-
-      - name: Health Check
-
-
+      # -----------------------------------------------------
+      # 6. Verify the configured application health endpoint.
+      # -----------------------------------------------------
+      - name: ❤️ Health Check
+        env:
+          APPLICATION_HEALTH_URL: ${{ secrets.APPLICATION_HEALTH_URL }}
         run: |
+          set -euo pipefail
 
+          if [ -z "$APPLICATION_HEALTH_URL" ]; then
+            echo "APPLICATION_HEALTH_URL is not configured."
+            exit 1
+          fi
 
-          echo "🔍 Checking Cart Service Health..."
+          for attempt in {1..10}; do
+            STATUS=$(curl --silent --output /dev/null --write-out "%{http_code}" "$APPLICATION_HEALTH_URL" || true)
+            echo "Health check $attempt/10: HTTP $STATUS"
 
-
-          for i in {1..10}
-
-          do
-
-
-            STATUS=$(curl -s \
-            -o /dev/null \
-            -w "%{http_code}" \
-            "${{ secrets.APPLICATION_HEALTH_URL }}")
-
-
-            REMAINING=$((10 - i))
-            
-            echo "❤️ Health Check Attempt $i/10 → HTTP $STATUS | ⏳ Remaining: $REMAINING"
-
-
-
-            if [ "$STATUS" = "200" ]
-
-            then
-
-
-              echo "🟢 Cart Service Healthy"
-
-              echo "DEPLOY_STATUS=SUCCESS" >> $GITHUB_ENV
-
+            if [ "$STATUS" = "200" ]; then
+              echo "DEPLOY_STATUS=SUCCESS" >> "$GITHUB_ENV"
+              echo "Cart Order Service is healthy."
               exit 0
-
-
             fi
 
-
-
             sleep 10
-
-
           done
 
-
-
-          echo "DEPLOY_STATUS=FAILED" >> $GITHUB_ENV
-
-
-          echo "🔴 Health check failed"
-
-
+          echo "DEPLOY_STATUS=FAILED" >> "$GITHUB_ENV"
+          echo "Cart Order Service health check failed."
           exit 1
 
-
-
-
-
-      # =====================================================
-      # 📧 SUCCESS EMAIL
-      # =====================================================
-
+      # -----------------------------------------------------
+      # 7. Send deployment result notification.
+      # -----------------------------------------------------
       - name: 📧 Deployment Success Email
-
-
         if: success()
-
-
         uses: dawidd6/action-send-mail@v3
-
-
         with:
-
-
           server_address: smtp.gmail.com
-
-
           server_port: 587
-
-
           username: ${{ secrets.MAIL_USERNAME_MAIN }}
-
-
           password: ${{ secrets.MAIL_PASSWORD_MAIN }}
-
-
           subject: "🚀 CD SUCCESS | Cart Order Service ${{ env.VERSION }}"
-
-
           to: ${{ secrets.MAIL_USERNAME_MAIN }}
-
-
           cc: ${{ secrets.MAIL_TO_CC_MAIN }}
-
-
           from: ${{ secrets.MAIL_USERNAME_MAIN }}
-
-
-
           body: |
+            CART ORDER SERVICE DEPLOYMENT SUCCESS
 
+            URL: ${{ env.SERVICE_URL }}
+            Version: ${{ env.VERSION }}
+            Commit: ${{ env.COMMIT }}
+            Branch: ${{ env.BRANCH }}
+            Trigger: successful tagged CI + Docker release
+            Triggered By: ${{ github.actor }}
+            Deploy Time UTC: ${{ env.DEPLOY_TIME_UTC }}
+            Deploy Time IST: ${{ env.DEPLOY_TIME_IST }}
+            Health: ${{ env.DEPLOY_STATUS }}
 
-            🚀 DEPLOYMENT SUCCESS
-
-
-            Service:
-            Cart Order Service
-
-
-            URL:
-            ${{ env.SERVICE_URL }}
-
-
-            Version:
-            ${{ env.VERSION }}
-
-
-            Commit:
-            ${{ env.COMMIT }}
-
-
-            Branch:
-            ${{ env.BRANCH }}
-
-
-            Trigger:
-            ${{ github.event_name }}
-
-
-            Triggered By:
-            ${{ github.actor }}
-
-
-            Deploy Time UTC:
-            ${{ env.DEPLOY_TIME_UTC }}
-
-
-            Deploy Time IST:
-            ${{ env.DEPLOY_TIME_IST }}
-
-
-            Health:
-            ${{ env.DEPLOY_STATUS }}
-
-
-
-
-
-
-      # =====================================================
-      # ❌ FAILURE EMAIL
-      # =====================================================
-
-      - name: ❌ Deployment Failure Email
-
-
+      - name: 📧 Deployment Failure Email
         if: failure()
-
-
         uses: dawidd6/action-send-mail@v3
-
-
         with:
-
-
           server_address: smtp.gmail.com
-
-
           server_port: 587
-
-
           username: ${{ secrets.MAIL_USERNAME_MAIN }}
-
-
           password: ${{ secrets.MAIL_PASSWORD_MAIN }}
-
-
-
           subject: "🚨 CD FAILED | Cart Order Service"
-
-
-
           to: ${{ secrets.MAIL_USERNAME_MAIN }}
-
-
           cc: ${{ secrets.MAIL_TO_CC_MAIN }}
-
-
           from: ${{ secrets.MAIL_USERNAME_MAIN }}
-
-
-
           body: |
+            CART ORDER SERVICE DEPLOYMENT FAILED
 
-
-            🚨 DEPLOYMENT FAILED
-
-
-            Service:
-            Cart Order Service
-
-
-            Version:
-            ${{ env.VERSION }}
-
-
-            Commit:
-            ${{ github.sha }}
-
-
-            Branch:
-            ${{ env.BRANCH }}
-
-
-            Trigger:
-            ${{ github.event_name }}
-
-
-            Please check:
-
-            ❌ GitHub Actions logs
-
-            ❌ Render logs
-
-            ❌ /health endpoint
+            Release tag: ${{ github.event.workflow_run.head_branch }}
+            CI commit: ${{ github.event.workflow_run.head_sha }}
+            Check the GitHub Actions CD logs and Render deployment logs.
