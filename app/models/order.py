@@ -6,6 +6,7 @@ class Order(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, nullable=False)
+    checkout_request_id = db.Column(db.String(36), nullable=True, unique=True)
 
     contact = db.Column(db.String(20), nullable=False)
     address = db.Column(db.String(500), nullable=False)
