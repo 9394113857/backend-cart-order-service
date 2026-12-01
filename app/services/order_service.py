@@ -1,6 +1,5 @@
-from flask import jsonify, request, Response
+from flask import jsonify, request, Response, current_app
 import requests
-import os
 import csv
 from io import StringIO
 
@@ -11,16 +10,6 @@ from ..models.order_item import OrderItem
 from .order_event_service import OrderEventService
 from .invoice_history_service import InvoiceHistoryService
 from .order_analytics_service import OrderAnalyticsService
-
-
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-PRODUCT_BASE_URL = os.getenv(
-    "PRODUCT_BASE_URL",
-    "http://127.0.0.1:5002"
-)
 
 
 # ============================================================
@@ -195,7 +184,7 @@ class OrderService:
 
         try:
             response = requests.post(
-                f"{PRODUCT_BASE_URL}/api/v1/products/restore-stock",
+                f"{current_app.config['PRODUCT_BASE_URL']}/api/v1/products/restore-stock",
                 json=payload,
                 headers={
                     "Authorization": request.headers.get("Authorization")
