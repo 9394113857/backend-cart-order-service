@@ -25,7 +25,23 @@ class CheckoutService:
 
         try:
             cart_items = CartItem.query.filter_by(user_id=user_id).order_by(CartItem.id).with_for_update().all()
+
+            # A successful checkout may have committed and emptied the cart
+            # even when its HTTP response was lost. On an empty-cart retry,
+            # return the latest matching placed order instead of reporting
+            # "Cart is empty". If the customer has added new items, continue
+            # with a new checkout as usual.
             if not cart_items:
+                completed_order = Order.query.filter_by(
+                    user_id=user_id, status="placed", contact=contact, address=address
+                ).order_by(Order.created_at.desc()).first()
+                if completed_order:
+                    return jsonify({
+                        "order_id": completed_order.id,
+                        "status": "placed",
+                        "total_price": completed_order.total_price,
+                        "message": "This checkout was already completed."
+                    }), 200
                 return jsonify({"error": "Cart is empty"}), 400
 
             cart_signature = sorted(
