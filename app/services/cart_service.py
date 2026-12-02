@@ -1,6 +1,7 @@
 from flask import jsonify
 from ..extensions import db
 from ..models.cart_item import CartItem
+from ..models.order import Order
 
 
 class CartService:
@@ -65,6 +66,12 @@ class CartService:
         if item is None:
             return jsonify({"error": "Cart item not found"}), 404
 
+        # Lock the cart row before checking checkout state. Checkout locks the
+        # same rows while creating its processing order, so a mutation that
+        # waits behind checkout observes that processing order and is rejected.
+        if Order.query.filter_by(user_id=user_id, status="processing").first():
+            return jsonify({"error": "Cart cannot be changed while checkout is processing"}), 409
+
         item.quantity = quantity
         try:
             db.session.commit()
@@ -94,6 +101,12 @@ class CartService:
 
         if item is None:
             return jsonify({"error": "Cart item not found"}), 404
+
+        # The cart row is locked above before this state check, matching the
+        # lock order used by checkout and preventing an acknowledged mutation
+        # from being silently discarded by an in-flight checkout.
+        if Order.query.filter_by(user_id=user_id, status="processing").first():
+            return jsonify({"error": "Cart cannot be changed while checkout is processing"}), 409
 
         try:
             db.session.delete(item)
