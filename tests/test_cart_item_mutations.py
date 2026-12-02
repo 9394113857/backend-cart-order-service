@@ -2,6 +2,7 @@ from flask_jwt_extended import create_access_token
 
 from app.extensions import db
 from app.models.cart_item import CartItem
+from app.models.order import Order
 
 
 def _headers(app, user_id):
@@ -101,3 +102,51 @@ def test_cart_mutations_require_authentication(client, app):
         json={"quantity": 3}
     ).status_code == 401
     assert client.delete(f"/api/cart/{item_id}").status_code == 401
+
+
+
+def _add_processing_order(app, user_id=123):
+    with app.app_context():
+        order = Order(
+            user_id=user_id,
+            checkout_request_id="12345678-1234-4234-8234-123456789012",
+            contact="9876543210",
+            address="Test address",
+            total_price=250,
+            status="processing"
+        )
+        db.session.add(order)
+        db.session.commit()
+
+
+def test_update_cart_item_rejected_during_processing_checkout(client, app):
+    item_id = _add_item(app)
+    _add_processing_order(app)
+
+    response = client.patch(
+        f"/api/cart/{item_id}",
+        json={"quantity": 3},
+        headers=_headers(app, 123)
+    )
+
+    assert response.status_code == 409
+    assert "checkout is processing" in response.get_json()["error"].lower()
+
+    with app.app_context():
+        assert db.session.get(CartItem, item_id).quantity == 2
+
+
+def test_remove_cart_item_rejected_during_processing_checkout(client, app):
+    item_id = _add_item(app)
+    _add_processing_order(app)
+
+    response = client.delete(
+        f"/api/cart/{item_id}",
+        headers=_headers(app, 123)
+    )
+
+    assert response.status_code == 409
+    assert "checkout is processing" in response.get_json()["error"].lower()
+
+    with app.app_context():
+        assert db.session.get(CartItem, item_id) is not None
