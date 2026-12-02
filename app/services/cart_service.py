@@ -7,6 +7,14 @@ class CartService:
 
     @staticmethod
     def add_to_cart(user_id, data):
+        required = ("product_id", "variant_id", "name", "color", "price", "quantity")
+        if not isinstance(data, dict) or any(key not in data for key in required):
+            return jsonify({"error": "product_id, variant_id, name, color, price and quantity are required"}), 400
+
+        quantity = data.get("quantity")
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            return jsonify({"error": "quantity must be a positive integer"}), 400
+
         item = CartItem(
             user_id=user_id,
             product_id=data["product_id"],
@@ -14,17 +22,21 @@ class CartService:
             name=data["name"],
             color=data["color"],
             price=data["price"],
-            quantity=data["quantity"]
+            quantity=quantity
         )
 
-        db.session.add(item)
-        db.session.commit()
+        try:
+            db.session.add(item)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            return jsonify({"error": "Cart item could not be added"}), 500
 
-        return jsonify({"message": "Added to cart"}), 201
+        return jsonify({"message": "Added to cart", "cart_item_id": item.id}), 201
 
     @staticmethod
     def get_cart(user_id):
-        items = CartItem.query.filter_by(user_id=user_id).all()
+        items = CartItem.query.filter_by(user_id=user_id).order_by(CartItem.id).all()
 
         return jsonify([
             {
@@ -38,3 +50,59 @@ class CartService:
             }
             for i in items
         ]), 200
+
+    @staticmethod
+    def update_cart_item(user_id, cart_item_id, data):
+        quantity = data.get("quantity") if isinstance(data, dict) else None
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            return jsonify({"error": "quantity must be a positive integer"}), 400
+
+        item = CartItem.query.filter_by(
+            id=cart_item_id,
+            user_id=user_id
+        ).with_for_update().first()
+
+        if item is None:
+            return jsonify({"error": "Cart item not found"}), 404
+
+        item.quantity = quantity
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            return jsonify({"error": "Cart item quantity could not be updated"}), 500
+
+        return jsonify({
+            "message": "Cart quantity updated",
+            "item": {
+                "cart_item_id": item.id,
+                "product_id": item.product_id,
+                "variant_id": item.variant_id,
+                "name": item.name,
+                "color": item.color,
+                "price": item.price,
+                "quantity": item.quantity
+            }
+        }), 200
+
+    @staticmethod
+    def remove_cart_item(user_id, cart_item_id):
+        item = CartItem.query.filter_by(
+            id=cart_item_id,
+            user_id=user_id
+        ).with_for_update().first()
+
+        if item is None:
+            return jsonify({"error": "Cart item not found"}), 404
+
+        try:
+            db.session.delete(item)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            return jsonify({"error": "Cart item could not be removed"}), 500
+
+        return jsonify({
+            "message": "Cart item removed",
+            "cart_item_id": cart_item_id
+        }), 200
