@@ -6,7 +6,7 @@
 # 9394113857/Assistant-Service
 #
 # Application:
-# https://backend-cart-order-service-g24j.onrender.com/
+# https://backend-cart-order-service-q6qh.onrender.com/health
 #
 # DEPLOYMENT STRATEGY
 #
@@ -209,7 +209,7 @@ jobs:
                 CANDIDATE_JOBS=$(curl --silent --show-error --fail-with-body "${API_HEADERS[@]}" \
                   "https://api.github.com/repos/$GH_REPOSITORY/actions/runs/$CANDIDATE_ID/jobs?per_page=100")
                 CANDIDATE_CI=$(printf '%s' "$CANDIDATE_JOBS" | jq -r '
-                  [.jobs[] | select(.name == "🧪 Cart Order Service CI")][0].conclusion // "missing"
+                  [.jobs[] | select(.name == "🧪 Test Cart Service")][0].conclusion // "missing"
                 ')
                 CANDIDATE_DOCKER=$(printf '%s' "$CANDIDATE_JOBS" | jq -r '
                   [.jobs[] | select(.name == "🐳 Docker Release")][0].conclusion // "missing"
@@ -291,7 +291,7 @@ jobs:
             "https://api.github.com/repos/$GH_REPOSITORY/actions/runs/$CI_RUN_ID/jobs?per_page=100")
 
           CI_RESULT=$(printf '%s' "$JOBS_RESPONSE" | jq -r '
-            [.jobs[] | select(.name == "🧪 Cart Order Service CI")][0].conclusion // "missing"
+            [.jobs[] | select(.name == "🧪 Test Cart Service")][0].conclusion // "missing"
           ')
           DOCKER_RESULT=$(printf '%s' "$JOBS_RESPONSE" | jq -r '
             [.jobs[] | select(.name == "🐳 Docker Release")][0].conclusion // "missing"
@@ -406,7 +406,7 @@ jobs:
           esac
 
           BRANCH="main"
-          SERVICE_URL="https://backend-cart-order-service-g24j.onrender.com/"
+          SERVICE_URL="https://backend-cart-order-service-q6qh.onrender.com/health"
           DEPLOY_TIME_UTC=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
           DEPLOY_TIME_IST=$(TZ='Asia/Kolkata' date +'%Y-%m-%d %H:%M:%S IST')
 
@@ -591,7 +591,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          HEALTH_URL="https://backend-cart-order-service-g24j.onrender.com/"
+          HEALTH_URL="https://backend-cart-order-service-q6qh.onrender.com/health"
           EXPECTED_COMMIT="$COMMIT"
           LIVE_COMMIT=""
           LIVE_VERSION=""
@@ -699,7 +699,7 @@ jobs:
           body: |
             🚨 CART ORDER SERVICE DEPLOYMENT FAILED
             Service: Cart Order Service
-            URL: https://backend-cart-order-service-g24j.onrender.com/
+            URL: https://backend-cart-order-service-q6qh.onrender.com/health
             Version: ${{ env.VERSION || 'not detected' }}
             Expected Commit: ${{ env.COMMIT || github.sha }}
             Live Commit: ${{ env.LIVE_COMMIT || 'not available' }}
