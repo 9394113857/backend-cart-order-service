@@ -186,7 +186,7 @@ class CartService:
         if item is None:
             return jsonify({"error": "Cart item not found"}), 404
 
-        if Order.query.filter_by(user_id=user_id, status="processing").first():
+        if CartService._has_active_checkout(user_id):
             return jsonify({"error": "Cart cannot be changed while checkout is processing"}), 409
 
         try:
