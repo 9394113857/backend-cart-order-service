@@ -8,6 +8,8 @@ class OrderItem(db.Model):
 
     product_id = db.Column(db.Integer, nullable=False)
     variant_id = db.Column(db.Integer, nullable=False)
+    product_name = db.Column(db.String(200), nullable=True)
+    color = db.Column(db.String(50), nullable=True)
 
     quantity = db.Column(db.Integer, nullable=False)
     price = db.Column(db.Float, nullable=False)
