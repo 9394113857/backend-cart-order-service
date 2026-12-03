@@ -59,6 +59,58 @@ def test_checkout_reuses_processing_order_after_ambiguous_timeout(
         assert orders[0].status == "placed"
         assert CartItem.query.filter_by(user_id=123).count() == 0
 
+def test_checkout_retry_uses_saved_order_snapshot_after_cart_quantity_changes(
+    client, app, monkeypatch
+):
+    cart_item_id = _cart_item(app)
+    calls = []
+
+    def fake_post(url, json, headers, timeout):
+        calls.append(json)
+        if len(calls) == 1:
+            raise Timeout("response lost after remote commit")
+        return type("Response", (), {"status_code": 200})()
+
+    monkeypatch.setattr("app.services.checkout_service.requests.post", fake_post)
+    monkeypatch.setattr("app.services.checkout_service.OrderEventService.create_event", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.InvoiceHistoryService.create_record", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.OrderAnalyticsService.create_record", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.PostOrderService.process_order_files", lambda *a: None)
+
+    payload = {
+        "contact": "9999999999",
+        "address": "Test delivery address",
+        "checkout_request_id": "e4f5d6e7-1234-4abc-8def-123456789005"
+    }
+    headers = _headers(app)
+
+    first = client.post("/api/checkout/", json=payload, headers=headers)
+    assert first.status_code == 503
+    order_id = first.get_json()["order_id"]
+
+    # Simulate the customer editing the cart after the checkout lock expires.
+    with app.app_context():
+        cart_item = db.session.get(CartItem, cart_item_id)
+        cart_item.quantity = 3
+        db.session.commit()
+
+    second = client.post("/api/checkout/", json=payload, headers=headers)
+
+    assert second.status_code == 201
+    assert second.get_json()["order_id"] == order_id
+    assert calls[0] == calls[1]
+    assert calls[1]["operation_id"] == f"order:{order_id}:checkout"
+    assert calls[1]["items"] == [{"product_id": 7, "variant_id": 9, "quantity": 2}]
+
+    with app.app_context():
+        order = db.session.get(Order, order_id)
+        assert order.status == "placed"
+        saved_item = OrderItem.query.filter_by(order_id=order_id).one()
+        assert saved_item.quantity == 2
+        # The changed cart row is not accidentally deleted by the old checkout.
+        assert db.session.get(CartItem, cart_item_id).quantity == 3
+
+
 def test_checkout_retry_returns_existing_placed_order_after_cart_was_cleared(
     client, app, monkeypatch
 ):
