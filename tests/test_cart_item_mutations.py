@@ -27,7 +27,11 @@ def _add_item(app, user_id=123, quantity=2):
         return item.id
 
 
-def test_update_cart_item_quantity(client, app):
+def test_update_cart_item_quantity(client, app, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.cart_service.CartService._variant_stock",
+        lambda product_id, variant_id: (10, None)
+    )
     item_id = _add_item(app)
     response = client.patch(
         f"/api/cart/{item_id}",
@@ -150,3 +154,18 @@ def test_remove_cart_item_rejected_during_processing_checkout(client, app):
 
     with app.app_context():
         assert db.session.get(CartItem, item_id) is not None
+
+
+def test_update_cart_item_rejects_quantity_above_variant_stock(client, app, monkeypatch):
+    item_id = _add_item(app)
+    monkeypatch.setattr(
+        "app.services.cart_service.CartService._variant_stock",
+        lambda product_id, variant_id: (3, None)
+    )
+    response = client.patch(
+        f"/api/cart/{item_id}",
+        json={"quantity": 4},
+        headers=_headers(app, 123)
+    )
+    assert response.status_code == 409
+    assert response.get_json()["maximum_quantity"] == 3
