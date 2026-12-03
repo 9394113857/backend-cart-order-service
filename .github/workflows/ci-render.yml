@@ -88,6 +88,8 @@ jobs:
 
         if: success()
 
+        continue-on-error: true
+
         uses: dawidd6/action-send-mail@v3
 
         with:
@@ -135,6 +137,8 @@ jobs:
       - name: ❌ CI Failure Email
 
         if: failure()
+
+        continue-on-error: true
 
         uses: dawidd6/action-send-mail@v3
 
