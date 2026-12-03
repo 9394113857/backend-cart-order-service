@@ -19,23 +19,39 @@ class CheckoutService:
         contact = str(data.get("contact") or "").strip()
         address = str(data.get("address") or "").strip()
         checkout_request_id = str(data.get("checkout_request_id") or "").strip()
+        payment_method = str(data.get("payment_method") or "cash_on_delivery").strip()
+        raw_selected_ids = data.get("selected_cart_item_ids")
+
         if not contact or not address or not checkout_request_id:
-            return jsonify({
-                "error": "contact, address and checkout_request_id are required"
-            }), 400
+            return jsonify({"error": "contact, address and checkout_request_id are required"}), 400
         if len(contact) > 20 or len(address) > 500 or len(checkout_request_id) != 36:
             return jsonify({"error": "contact, address or checkout_request_id is invalid"}), 400
+        if payment_method not in ("cash_on_delivery", "demo_upi"):
+            return jsonify({"error": "Unsupported payment method"}), 400
+
+        selected_ids = None
+        if raw_selected_ids is not None:
+            if not isinstance(raw_selected_ids, list) or not raw_selected_ids:
+                return jsonify({"error": "selected_cart_item_ids must be a non-empty array"}), 400
+            try:
+                if any(isinstance(value, bool) for value in raw_selected_ids):
+                    raise ValueError()
+                selected_ids = [int(value) for value in raw_selected_ids]
+                if any(value <= 0 for value in selected_ids) or len(set(selected_ids)) != len(selected_ids):
+                    raise ValueError()
+            except (TypeError, ValueError):
+                return jsonify({"error": "selected_cart_item_ids must contain unique positive cart item IDs"}), 400
 
         try:
-            # The client-generated reference uniquely identifies one explicit
-            # confirmation attempt. It is the only key used to resolve retries.
             existing_order = Order.query.filter_by(
                 user_id=user_id, checkout_request_id=checkout_request_id
             ).with_for_update().first()
 
             if existing_order:
-                if existing_order.contact != contact or existing_order.address != address:
-                    return jsonify({"error": "checkout_request_id was already used with different details"}), 409
+                if (existing_order.contact != contact or
+                    existing_order.address != address or
+                    (existing_order.payment_method or "cash_on_delivery") != payment_method):
+                    return jsonify({"error": "checkout_request_id was already used with different checkout details"}), 409
                 if existing_order.status == "placed":
                     return jsonify({
                         "order_id": existing_order.id,
@@ -50,9 +66,17 @@ class CheckoutService:
                         "status": existing_order.status
                     }), 409
 
-            cart_items = CartItem.query.filter_by(user_id=user_id).order_by(
+            all_cart_items = CartItem.query.filter_by(user_id=user_id).order_by(
                 CartItem.id
             ).with_for_update().all()
+
+            if selected_ids is None:
+                cart_items = all_cart_items
+            else:
+                by_id = {item.id: item for item in all_cart_items}
+                if any(item_id not in by_id for item_id in selected_ids):
+                    return jsonify({"error": "One or more selected cart items are no longer available"}), 409
+                cart_items = [by_id[item_id] for item_id in selected_ids]
 
             if existing_order:
                 order = existing_order
@@ -63,15 +87,15 @@ class CheckoutService:
                 current_signature = sorted(
                     (c.product_id, c.variant_id, c.quantity, c.price) for c in cart_items
                 )
-                if cart_items and current_signature != existing_signature:
+                if current_signature != existing_signature:
                     return jsonify({
-                        "error": "Cart changed after this checkout was started. Review the cart and start a new checkout."
+                        "error": "Selected cart items changed after checkout started. Review the cart and retry."
                     }), 409
                 if not existing_items:
                     return jsonify({"error": "Stored checkout items are missing"}), 409
             else:
                 if not cart_items:
-                    return jsonify({"error": "Cart is empty"}), 400
+                    return jsonify({"error": "No items selected for checkout"}), 400
 
                 order = Order(
                     user_id=user_id,
@@ -79,6 +103,7 @@ class CheckoutService:
                     total_price=sum(c.price * c.quantity for c in cart_items),
                     contact=contact,
                     address=address,
+                    payment_method=payment_method,
                     status="processing",
                     stock_restored=False
                 )
@@ -99,11 +124,7 @@ class CheckoutService:
             payload = {
                 "operation_id": f"order:{order.id}:checkout",
                 "items": [
-                    {
-                        "product_id": item.product_id,
-                        "variant_id": item.variant_id,
-                        "quantity": item.quantity
-                    }
+                    {"product_id": item.product_id, "variant_id": item.variant_id, "quantity": item.quantity}
                     for item in order_items
                 ]
             }
@@ -127,8 +148,9 @@ class CheckoutService:
                 if response.status_code in (400, 401, 403, 404):
                     order.status = "failed"
                     db.session.commit()
+                    body = response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}
                     return jsonify({
-                        "error": (response.json() if response.headers.get("Content-Type", "").startswith("application/json") else {}).get("error", "Stock validation failed"),
+                        "error": body.get("error", "Stock validation failed"),
                         "order_id": order.id,
                         "status": "failed"
                     }), 400
@@ -152,7 +174,8 @@ class CheckoutService:
             return jsonify({
                 "order_id": order.id,
                 "status": "placed",
-                "total_price": order.total_price
+                "total_price": order.total_price,
+                "payment_method": order.payment_method
             }), 201
 
         except Exception:
