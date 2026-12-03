@@ -84,6 +84,7 @@ class OrderService:
                     "order_id": order.id,
                     "status": order.status,
                     "total_price": order.total_price,
+                    "payment_method": order.payment_method,
                     "created_at": order.created_at
                 }
                 for order in orders
@@ -117,6 +118,9 @@ class OrderService:
             "order_id": order.id,
             "status": order.status,
             "total_price": order.total_price,
+            "payment_method": order.payment_method,
+            "contact": order.contact,
+            "address": order.address,
             "created_at": order.created_at,
             "items": [
                 {
