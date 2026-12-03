@@ -24,17 +24,10 @@ class OrderService:
     @staticmethod
     def get_orders(user_id):
 
-        page = request.args.get(
-            "page",
-            1,
-            type=int
-        )
+        page = max(1, request.args.get("page", 1, type=int))
 
-        size = request.args.get(
-            "size",
-            10,
-            type=int
-        )
+        # Keep order-history queries bounded even if a client requests a huge page.
+        size = min(50, max(1, request.args.get("size", 10, type=int)))
 
         status = request.args.get("status")
 
@@ -84,6 +77,7 @@ class OrderService:
                     "order_id": order.id,
                     "status": order.status,
                     "total_price": order.total_price,
+                    "payment_method": order.payment_method,
                     "created_at": order.created_at
                 }
                 for order in orders
@@ -117,11 +111,16 @@ class OrderService:
             "order_id": order.id,
             "status": order.status,
             "total_price": order.total_price,
+            "payment_method": order.payment_method,
+            "contact": order.contact,
+            "address": order.address,
             "created_at": order.created_at,
             "items": [
                 {
                     "product_id": item.product_id,
                     "variant_id": item.variant_id,
+                    "product_name": item.product_name,
+                    "color": item.color,
                     "quantity": item.quantity,
                     "price": item.price
                 }
