@@ -3,6 +3,7 @@ from requests import Timeout
 from app.extensions import db
 from app.models.cart_item import CartItem
 from app.models.order import Order
+from app.models.order_item import OrderItem
 
 
 def _headers(app):
@@ -181,5 +182,8 @@ def test_checkout_only_selected_cart_rows_and_persists_payment_method(client, ap
         order = Order.query.filter_by(user_id=123).one()
         assert order.total_price == 250
         assert order.payment_method == "demo_upi"
+        order_item = OrderItem.query.filter_by(order_id=order.id).one()
+        assert order_item.product_name == "Test item"
+        assert order_item.color == "Black"
         assert CartItem.query.filter_by(id=selected_id).first() is None
         assert CartItem.query.filter_by(id=remaining_id).first() is not None
