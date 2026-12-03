@@ -19,6 +19,7 @@ def _cart_item(app):
         )
         db.session.add(item)
         db.session.commit()
+        return item.id
 
 
 def test_checkout_reuses_processing_order_after_ambiguous_timeout(
@@ -139,3 +140,46 @@ def test_checkout_requires_request_reference(client, app):
     )
     assert response.status_code == 400
     assert "checkout_request_id" in response.get_json()["error"]
+
+
+def test_checkout_only_selected_cart_rows_and_persists_payment_method(client, app, monkeypatch):
+    selected_id = _cart_item(app)
+    with app.app_context():
+        remaining = CartItem(
+            user_id=123, product_id=8, variant_id=10, name="Keep in cart",
+            color="Red", price=50, quantity=1
+        )
+        db.session.add(remaining)
+        db.session.commit()
+        remaining_id = remaining.id
+
+    def fake_post(url, json, headers, timeout):
+        assert json["items"] == [{"product_id": 7, "variant_id": 9, "quantity": 2}]
+        return type("Response", (), {"status_code": 200})()
+
+    monkeypatch.setattr("app.services.checkout_service.requests.post", fake_post)
+    monkeypatch.setattr("app.services.checkout_service.OrderEventService.create_event", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.InvoiceHistoryService.create_record", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.OrderAnalyticsService.create_record", lambda *a: None)
+    monkeypatch.setattr("app.services.checkout_service.PostOrderService.process_order_files", lambda *a: None)
+
+    response = client.post(
+        "/api/checkout/",
+        json={
+            "contact": "9999999999",
+            "address": "Test delivery address",
+            "checkout_request_id": "d4f5d6e7-1234-4abc-8def-123456789004",
+            "selected_cart_item_ids": [selected_id],
+            "payment_method": "demo_upi"
+        },
+        headers=_headers(app)
+    )
+
+    assert response.status_code == 201
+    assert response.get_json()["payment_method"] == "demo_upi"
+    with app.app_context():
+        order = Order.query.filter_by(user_id=123).one()
+        assert order.total_price == 250
+        assert order.payment_method == "demo_upi"
+        assert CartItem.query.filter_by(id=selected_id).first() is None
+        assert CartItem.query.filter_by(id=remaining_id).first() is not None
