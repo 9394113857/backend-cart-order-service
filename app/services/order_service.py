@@ -24,17 +24,10 @@ class OrderService:
     @staticmethod
     def get_orders(user_id):
 
-        page = request.args.get(
-            "page",
-            1,
-            type=int
-        )
+        page = max(1, request.args.get("page", 1, type=int))
 
-        size = request.args.get(
-            "size",
-            10,
-            type=int
-        )
+        # Keep order-history queries bounded even if a client requests a huge page.
+        size = min(50, max(1, request.args.get("size", 10, type=int)))
 
         status = request.args.get("status")
 
