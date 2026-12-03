@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta
+
 from flask_jwt_extended import create_access_token
 
 from app.extensions import db
@@ -109,7 +111,7 @@ def test_cart_mutations_require_authentication(client, app):
 
 
 
-def _add_processing_order(app, user_id=123):
+def _add_processing_order(app, user_id=123, created_at=None):
     with app.app_context():
         order = Order(
             user_id=user_id,
@@ -117,10 +119,12 @@ def _add_processing_order(app, user_id=123):
             contact="9876543210",
             address="Test address",
             total_price=250,
-            status="processing"
+            status="processing",
+            created_at=created_at or datetime.utcnow()
         )
         db.session.add(order)
         db.session.commit()
+        return order.id
 
 
 def test_update_cart_item_rejected_during_processing_checkout(client, app):
@@ -140,6 +144,24 @@ def test_update_cart_item_rejected_during_processing_checkout(client, app):
         assert db.session.get(CartItem, item_id).quantity == 2
 
 
+def test_update_cart_item_allowed_when_processing_checkout_is_stale(client, app, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.cart_service.CartService._variant_stock",
+        lambda product_id, variant_id: (10, None)
+    )
+    item_id = _add_item(app)
+    _add_processing_order(app, created_at=datetime.utcnow() - timedelta(minutes=16))
+
+    response = client.patch(
+        f"/api/cart/{item_id}",
+        json={"quantity": 3},
+        headers=_headers(app, 123)
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["item"]["quantity"] == 3
+
+
 def test_remove_cart_item_rejected_during_processing_checkout(client, app):
     item_id = _add_item(app)
     _add_processing_order(app)
@@ -154,6 +176,22 @@ def test_remove_cart_item_rejected_during_processing_checkout(client, app):
 
     with app.app_context():
         assert db.session.get(CartItem, item_id) is not None
+
+
+def test_remove_cart_item_allowed_when_processing_checkout_is_stale(client, app):
+    item_id = _add_item(app)
+    _add_processing_order(app, created_at=datetime.utcnow() - timedelta(minutes=16))
+
+    response = client.delete(
+        f"/api/cart/{item_id}",
+        headers=_headers(app, 123)
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["cart_item_id"] == item_id
+
+    with app.app_context():
+        assert db.session.get(CartItem, item_id) is None
 
 
 def test_update_cart_item_rejects_quantity_above_variant_stock(client, app, monkeypatch):

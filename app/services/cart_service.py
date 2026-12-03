@@ -1,4 +1,5 @@
 import requests
+from datetime import datetime, timedelta
 from flask import jsonify, current_app, request
 from ..extensions import db
 from ..models.cart_item import CartItem
@@ -6,6 +7,19 @@ from ..models.order import Order
 
 
 class CartService:
+    # A checkout that has not progressed for this long is treated as abandoned
+    # for cart-edit locking. Checkout retries remain idempotent via checkout_request_id.
+    CHECKOUT_LOCK_TTL_MINUTES = 15
+
+    @staticmethod
+    def _has_active_checkout(user_id):
+        cutoff = datetime.utcnow() - timedelta(minutes=CartService.CHECKOUT_LOCK_TTL_MINUTES)
+        return Order.query.filter(
+            Order.user_id == user_id,
+            Order.status == "processing",
+            Order.created_at.isnot(None),
+            Order.created_at >= cutoff
+        ).first() is not None
 
     @staticmethod
     def _variant_stock(product_id, variant_id):
@@ -136,7 +150,7 @@ class CartService:
         if item is None:
             return jsonify({"error": "Cart item not found"}), 404
 
-        if Order.query.filter_by(user_id=user_id, status="processing").first():
+        if CartService._has_active_checkout(user_id):
             return jsonify({"error": "Cart cannot be changed while checkout is processing"}), 409
 
         stock_error = CartService._validate_stock(
@@ -172,7 +186,7 @@ class CartService:
         if item is None:
             return jsonify({"error": "Cart item not found"}), 404
 
-        if Order.query.filter_by(user_id=user_id, status="processing").first():
+        if CartService._has_active_checkout(user_id):
             return jsonify({"error": "Cart cannot be changed while checkout is processing"}), 409
 
         try:
