@@ -70,30 +70,26 @@ class CheckoutService:
                 CartItem.id
             ).with_for_update().all()
 
-            if selected_ids is None:
+            if existing_order:
+                # The persisted order items are the immutable checkout snapshot.
+                # A retry must not depend on the current cart: the customer may
+                # have edited it after the original stock request timed out.
+                order = existing_order
+                order_items = OrderItem.query.filter_by(order_id=order.id).order_by(
+                    OrderItem.id
+                ).all()
+                if not order_items:
+                    return jsonify({"error": "Stored checkout items are missing"}), 409
                 cart_items = all_cart_items
             else:
-                by_id = {item.id: item for item in all_cart_items}
-                if any(item_id not in by_id for item_id in selected_ids):
-                    return jsonify({"error": "One or more selected cart items are no longer available"}), 409
-                cart_items = [by_id[item_id] for item_id in selected_ids]
+                if selected_ids is None:
+                    cart_items = all_cart_items
+                else:
+                    by_id = {item.id: item for item in all_cart_items}
+                    if any(item_id not in by_id for item_id in selected_ids):
+                        return jsonify({"error": "One or more selected cart items are no longer available"}), 409
+                    cart_items = [by_id[item_id] for item_id in selected_ids]
 
-            if existing_order:
-                order = existing_order
-                existing_items = OrderItem.query.filter_by(order_id=order.id).all()
-                existing_signature = sorted(
-                    (i.product_id, i.variant_id, i.quantity, i.price) for i in existing_items
-                )
-                current_signature = sorted(
-                    (c.product_id, c.variant_id, c.quantity, c.price) for c in cart_items
-                )
-                if current_signature != existing_signature:
-                    return jsonify({
-                        "error": "Selected cart items changed after checkout started. Review the cart and retry."
-                    }), 409
-                if not existing_items:
-                    return jsonify({"error": "Stored checkout items are missing"}), 409
-            else:
                 if not cart_items:
                     return jsonify({"error": "No items selected for checkout"}), 400
 
@@ -121,8 +117,10 @@ class CheckoutService:
                         price=item.price
                     ))
                 db.session.commit()
+                order_items = OrderItem.query.filter_by(order_id=order.id).order_by(
+                    OrderItem.id
+                ).all()
 
-            order_items = OrderItem.query.filter_by(order_id=order.id).all()
             payload = {
                 "operation_id": f"order:{order.id}:checkout",
                 "items": [
@@ -164,8 +162,22 @@ class CheckoutService:
                 }), 503
 
             order.status = "placed"
-            for item in cart_items:
-                db.session.delete(item)
+
+            # Remove only cart rows that still exactly match this order's
+            # persisted snapshot. If the customer changed quantity or added
+            # another item while a timed-out checkout was pending, preserve it.
+            remaining_cart_items = list(cart_items)
+            for order_item in order_items:
+                matching_index = next((
+                    index for index, cart_item in enumerate(remaining_cart_items)
+                    if cart_item.product_id == order_item.product_id
+                    and cart_item.variant_id == order_item.variant_id
+                    and cart_item.quantity == order_item.quantity
+                    and cart_item.price == order_item.price
+                ), None)
+                if matching_index is not None:
+                    db.session.delete(remaining_cart_items.pop(matching_index))
+
             db.session.commit()
 
             OrderEventService.create_event(order.id, "ORDER_PLACED")
