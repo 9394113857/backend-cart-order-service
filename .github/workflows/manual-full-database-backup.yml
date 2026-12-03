@@ -123,22 +123,22 @@ jobs:
           size = output.stat().st_size
           metadata = Path("backup") / "BACKUP-INFO.txt"
           metadata.write_text(
-              "Cart/Order PostgreSQL full database backup\\n"
-              f"Created (UTC): {timestamp}\\n"
-              "Format: PostgreSQL custom archive (pg_dump -Fc)\\n"
-              f"Archive: {output.name}\\n"
-              f"Size (bytes): {size}\\n"
-              "Validation: pg_restore --list succeeded\\n"
-              "Includes: database schemas, tables, table data, sequences, indexes, constraints, and other dumpable database objects\\n"
-              "Does not include: PostgreSQL cluster-wide roles/users or Supabase platform configuration\\n"
-              "Restore: create/select the target database, then run pg_restore --clean --if-exists --no-owner --no-acl --dbname=TARGET_DATABASE_URL BACKUP_FILE\\n"
-              "Caution: restore can replace objects in the target database. Verify the target carefully before running it.\\n",
+              "Cart/Order PostgreSQL full database backup\n"
+              f"Created (UTC): {timestamp}\n"
+              "Format: PostgreSQL custom archive (pg_dump -Fc)\n"
+              f"Archive: {output.name}\n"
+              f"Size (bytes): {size}\n"
+              "Validation: pg_restore --list succeeded\n"
+              "Includes: database schemas, tables, table data, sequences, indexes, constraints, and other dumpable database objects\n"
+              "Does not include: PostgreSQL cluster-wide roles/users or Supabase platform configuration\n"
+              "Restore: create/select the target database, then run pg_restore --clean --if-exists --no-owner --no-acl --dbname=TARGET_DATABASE_URL BACKUP_FILE\n"
+              "Caution: restore can replace objects in the target database. Verify the target carefully before running it.\n",
               encoding="utf-8",
           )
           print(f"Backup archive created and validated. Size: {size} bytes.")
           PY
 
-      - name: Upload encrypted-in-transit backup artifact
+      - name: Upload backup artifact
         uses: actions/upload-artifact@v4
         with:
           name: cart-order-full-database-backup-${{ steps.backup_meta.outputs.timestamp }}
