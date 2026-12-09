@@ -9,6 +9,7 @@ from flask_cors import CORS
 
 from .config import Config
 from .extensions import db, migrate, jwt
+from sqlalchemy import text
 
 
 # =====================================================
@@ -465,5 +466,27 @@ def create_app(testing: bool = False):
 
 
 
+
+
+    # =================================================
+    # READ-ONLY DATABASE READINESS
+    # =================================================
+    @app.get("/health/ready")
+    def database_readiness():
+        try:
+            with db.engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+            return jsonify({
+                "status": "ready",
+                "service": "backend-cart-order-service",
+                "checks": {"http": "ok", "database": "connected"}
+            }), 200
+        except Exception:
+            # Never expose credentials or internal database errors.
+            return jsonify({
+                "status": "not_ready",
+                "service": "backend-cart-order-service",
+                "checks": {"http": "ok", "database": "unavailable"}
+            }), 503
 
     return app
