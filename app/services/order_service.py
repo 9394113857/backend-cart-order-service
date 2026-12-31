@@ -25,42 +25,37 @@ class OrderService:
     def get_orders(user_id):
 
         page = max(1, request.args.get("page", 1, type=int))
-
-        # Keep order-history queries bounded even if a client requests a huge page.
         size = min(50, max(1, request.args.get("size", 10, type=int)))
+        status = (request.args.get("status") or "").strip()
+        search = (request.args.get("search") or request.args.get("q") or "").strip()
+        order_id = request.args.get("order_id", type=int)
 
-        status = request.args.get("status")
+        # Always scope the base query to the authenticated customer before
+        # applying filters, search, or pagination.
+        query = Order.query.filter_by(user_id=user_id)
 
-        order_id = request.args.get(
-            "order_id",
-            type=int
-        )
-
-        print(f"PAGE={page}")
-        print(f"SIZE={size}")
-        print(f"STATUS={status}")
-        print(f"ORDER_ID={order_id}")
-
-        # Base query
-        query = Order.query.filter_by(
-            user_id=user_id
-        )
-
-        # Optional status filter
         if status:
-            query = query.filter(
-                Order.status == status
-            )
+            query = query.filter(Order.status == status)
 
-        # Optional order id filter
         if order_id:
-            query = query.filter(
-                Order.id == order_id
-            )
+            query = query.filter(Order.id == order_id)
 
-        # Pagination
+        if search:
+            from sqlalchemy import String, cast, or_
+
+            search_pattern = f"%{search}%"
+            query = query.outerjoin(
+                OrderItem, OrderItem.order_id == Order.id
+            ).filter(
+                or_(
+                    cast(Order.id, String).ilike(search_pattern),
+                    OrderItem.product_name.ilike(search_pattern),
+                    OrderItem.color.ilike(search_pattern)
+                )
+            ).distinct()
+
         pagination = query.order_by(
-            Order.created_at.desc()
+            Order.created_at.desc(), Order.id.desc()
         ).paginate(
             page=page,
             per_page=size,
@@ -68,8 +63,23 @@ class OrderService:
         )
 
         orders = pagination.items
+        order_ids = [order.id for order in orders]
+        items_by_order = {order_id: [] for order_id in order_ids}
 
-        print(f"TOTAL_ORDERS={pagination.total}")
+        if order_ids:
+            order_items = OrderItem.query.filter(
+                OrderItem.order_id.in_(order_ids)
+            ).order_by(OrderItem.order_id, OrderItem.id).all()
+
+            for item in order_items:
+                items_by_order[item.order_id].append({
+                    "product_id": item.product_id,
+                    "variant_id": item.variant_id,
+                    "product_name": item.product_name,
+                    "color": item.color,
+                    "quantity": item.quantity,
+                    "price": item.price
+                })
 
         return jsonify({
             "orders": [
@@ -78,7 +88,8 @@ class OrderService:
                     "status": order.status,
                     "total_price": order.total_price,
                     "payment_method": order.payment_method,
-                    "created_at": order.created_at
+                    "created_at": order.created_at,
+                    "items": items_by_order[order.id]
                 }
                 for order in orders
             ],
