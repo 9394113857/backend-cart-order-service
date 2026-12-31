@@ -168,3 +168,42 @@ def test_order_search_returns_empty_result_without_leaking_other_customer_orders
     assert response.status_code == 200
     assert response.get_json()["orders"] == []
     assert response.get_json()["pagination"]["total_records"] == 0
+
+
+def test_order_id_filter_returns_only_the_requested_customer_order(app, client):
+    with app.app_context():
+        own_order_id = _create_order(123, "placed", [{
+            "product_name": "Gaming Laptop Pro",
+            "color": "Silver",
+            "quantity": 1,
+            "price": 75000
+        }])
+        _create_order(123, "placed", [{
+            "product_name": "Wireless Mouse",
+            "color": "Black",
+            "quantity": 1,
+            "price": 1500
+        }])
+        other_customer_order_id = _create_order(456, "placed", [{
+            "product_name": "Private Laptop",
+            "color": "Black",
+            "quantity": 1,
+            "price": 90000
+        }])
+
+    response = client.get(
+        f"/api/orders/?order_id={own_order_id}",
+        headers=_headers(app, "123")
+    )
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert [order["order_id"] for order in payload["orders"]] == [own_order_id]
+    assert payload["pagination"]["total_records"] == 1
+
+    unauthorized = client.get(
+        f"/api/orders/?order_id={other_customer_order_id}",
+        headers=_headers(app, "123")
+    )
+    assert unauthorized.status_code == 200
+    assert unauthorized.get_json()["orders"] == []
+    assert unauthorized.get_json()["pagination"]["total_records"] == 0
