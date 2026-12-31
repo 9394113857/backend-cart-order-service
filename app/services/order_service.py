@@ -28,6 +28,7 @@ class OrderService:
         size = min(50, max(1, request.args.get("size", 10, type=int)))
         status = (request.args.get("status") or "").strip()
         search = (request.args.get("search") or request.args.get("q") or "").strip()
+        order_id = request.args.get("order_id", type=int)
 
         # Always scope the base query to the authenticated customer before
         # applying filters, search, or pagination.
@@ -35,6 +36,9 @@ class OrderService:
 
         if status:
             query = query.filter(Order.status == status)
+
+        if order_id:
+            query = query.filter(Order.id == order_id)
 
         if search:
             from sqlalchemy import String, cast, or_
